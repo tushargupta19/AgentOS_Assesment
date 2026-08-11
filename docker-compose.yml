@@ -1,0 +1,9 @@
+services:
+  inference-api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      AUDIT_LOG_DIR: /app/audit_logs
+    volumes:
+      - ./audit_logs:/app/audit_logs
