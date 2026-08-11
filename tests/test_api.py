@@ -62,6 +62,39 @@ def test_policy_block_returns_400(client: TestClient) -> None:
     assert response.json()["guardrails_triggered"] == ["policy_block"]
 
 
+def test_predict_requires_user_identity(client: TestClient) -> None:
+    response = client.post("/predict", json=request_body())
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "missing_identity"
+
+
+def test_validation_error_has_consistent_schema_and_audit(client: TestClient) -> None:
+    invalid = request_body()
+    invalid["inputs"][0]["text"] = " "
+    response = client.post("/predict", json=invalid, headers=headers())
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+    audit_record = json.loads((client.app.state.audit_dir / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert audit_record["status"] == "error"
+    assert audit_record["num_inputs"] == 0
+
+
+def test_model_endpoint_returns_loaded_metadata(client: TestClient) -> None:
+    response = client.get("/model")
+    assert response.status_code == 200
+    assert response.json()["model_version"] == "1.0.0"
+    assert response.json()["artifact_checksum_sha256"]
+
+
+def test_readyz_returns_503_when_model_cannot_load(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    app = create_app(root / "missing_artifacts", tmp_path / "audit_logs")
+    with TestClient(app) as unavailable_client:
+        response = unavailable_client.get("/readyz")
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "model_not_ready"
+
+
 def test_audit_entry_is_appended_and_redacted(client: TestClient) -> None:
     client.post("/predict", json=request_body("email admin@example.com token=super-secret-token-value"), headers=headers())
     audit_path = client.app.state.audit_dir / "audit.jsonl"

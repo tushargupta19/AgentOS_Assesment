@@ -5,11 +5,13 @@ import json
 import os
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from fastapi.encoders import jsonable_encoder
 from fastapi import FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
@@ -77,7 +79,18 @@ def create_app(artifact_dir: Path | None = None, audit_dir: Path | None = None) 
     store = ModelStore(artifact_dir)
     metrics = Metrics()
     logger = configure_logging()
-    app = FastAPI(title="Mock ML Inference API", version="1.0.0")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        try:
+            store.reload()
+            loaded = store.get()
+            logger.info("model_loaded", extra={"event_data": {"model_version": loaded.version if loaded else None}})
+        except ModelLoadError as exc:
+            logger.error("model_load_failed", extra={"event_data": {"error": str(exc)}})
+        yield
+
+    app = FastAPI(title="Mock ML Inference API", version="1.0.0", lifespan=lifespan)
     app.state.store = store
     app.state.metrics = metrics
     app.state.audit_dir = audit_dir
@@ -88,16 +101,35 @@ def create_app(artifact_dir: Path | None = None, audit_dir: Path | None = None) 
         return JSONResponse(status_code=status, content=payload)
 
     @app.exception_handler(RequestValidationError)
-    async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
-        return error_response(422, "validation_error", "Invalid request payload", details=redact(exc.errors()))
-
-    @app.on_event("startup")
-    async def startup() -> None:
-        try:
-            store.reload()
-            logger.info("model_loaded", extra={"event_data": {"model_version": store.get().version}})
-        except ModelLoadError as exc:
-            logger.error("model_load_failed", extra={"event_data": {"error": str(exc)}})
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        details = [
+            {"type": error["type"], "loc": list(error["loc"]), "msg": redact(error["msg"])} for error in exc.errors()
+        ]
+        payload = {"error": {"code": "validation_error", "message": "Invalid request payload"}, "details": details}
+        if request.url.path == "/predict":
+            request_id = str(uuid.uuid4())
+            payload["request_id"] = request_id
+            latency_ms = 0.0
+            model = store.get()
+            audit(
+                {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "request_id": request_id,
+                    "user_hash": hashlib.sha256(request.headers.get("x-user-email", "").lower().encode("utf-8")).hexdigest(),
+                    "route": "/predict",
+                    "model_version": model.version if model else None,
+                    "artifact_checksum_sha256": model.checksum if model else None,
+                    "num_inputs": 0,
+                    "guardrails_triggered": [],
+                    "status": "error",
+                    "latency_ms": latency_ms,
+                    "response_checksum_sha256": canonical_checksum(payload),
+                }
+            )
+            metrics.predict_requests.inc()
+            metrics.predict_errors.inc()
+            metrics.record("/predict", "POST", 422, latency_ms)
+        return JSONResponse(status_code=422, content=jsonable_encoder(payload))
 
     def audit(record: dict[str, Any]) -> None:
         try:
