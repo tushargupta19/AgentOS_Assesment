@@ -1,0 +1,3 @@
+# Implementation Prompt
+
+Build the complete production-ready mock ML inference API described in the supplied take-home task document. Use the provided deterministic model artifacts exactly, implement model loading and checksum validation, prediction and policy guardrails, redacted audit/structured logs, Prometheus metrics, Docker Compose, GitHub Actions CI, documentation, and at least eight automated tests.

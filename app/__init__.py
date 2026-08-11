@@ -1,0 +1,1 @@
+"""Production-style deterministic mock ML inference service."""
